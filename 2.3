@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+# app.py - Servidor Flask mejorado para control de luces con parser inteligente
+
+import os
+import time
+import json
+import re
+from flask import Flask, request, jsonify, send_from_directory
+
+# Intentar importar google-genai (opcional)
+try:
+    from google import genai
+    from google.genai import types
+except Exception:
+    genai = None
+    types = None
+
+# pyserial (opcional si quieres comunicar con Arduino)
+try:
+    import serial
+    from serial.tools import list_ports
+except Exception:
+    serial = None
+    list_ports = None
+
+# ----------------------- Configuración -----------------------
+APP_PORT = int(os.getenv("APP_PORT", "5000"))
+SERIAL_BAUD = int(os.getenv("SERIAL_BAUD", "115200"))
+SERIAL_PORT = os.getenv("SERIAL_PORT", "")
+IA_MODEL = os.getenv("IA_MODEL", "gemini-2.5-flash")
+GEMINI_API_KEY = "AIzaSyCKEUm02xaQMdPNa-f8lYFJwOlmuBG_08I"
+
+# Lista de habitaciones/luces soportadas
+ROOMS = {
+    "SALA": ["sala", "living", "sala de estar"],
+    "CUARTO": ["cuarto", "dormitorio", "habitación", "habitacion"],
+    "BANIO": ["baño", "banio", "bano"],
+    "COCINA": ["cocina"],
+    "PATIO": ["patio", "exterior", "terraza"]
+}
+
+# Genera un mapa inverso de sinónimos -> ROOM
+SYNONYM_TO_ROOM = {}
+for key, synonyms in ROOMS.items():
+    for s in synonyms:
+        SYNONYM_TO_ROOM[s.lower()] = key
+
+# ----------------------- Inicializar cliente IA -----------------------
+client = None
+if genai and GEMINI_API_KEY:
+    try:
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        print("[INFO] Cliente de Gemini inicializado.")
+    except Exception as e:
+        client = None
+        print("[WARN] No se pudo inicializar cliente Gemini:", e)
+else:
+    print("[WARN] google-genai no disponible o sin API key.")
+
+# ----------------------- Serial helpers -----------------------
+serial_conn = None
+
+def find_serial_port():
+    if SERIAL_PORT:
+        return SERIAL_PORT
+    if list_ports is None:
+        return None
+    candidates = [p.device for p in list_ports.comports()]
+    common_order = ["COM3","COM4","COM5","/dev/ttyACM0","/dev/ttyUSB0","/dev/ttyUSB1","/dev/ttyACM1"]
+    for c in common_order:
+        if c in candidates:
+            return c
+    return candidates[0] if candidates else None
+
+def open_serial():
+    global serial_conn
+    port = find_serial_port()
+    if port is None or serial is None:
+        print("[WARN] Serial no disponible.")
+        return False
+    try:
+        if serial_conn and getattr(serial_conn, "is_open", False):
+            return True
+        serial_conn = serial.Serial(port, SERIAL_BAUD, timeout=1)
+        time.sleep(1.2)
+        print(f"[INFO] Conectado a serial: {port} @ {SERIAL_BAUD}")
+        return True
+    except Exception as e:
+        serial_conn = None
+        print("[WARN] No se pudo abrir serial:", e)
+        return False
+
+_opened = open_serial()
+
+def send_cmd_to_arduino(cmd):
+    global serial_conn
+    if serial is None:
+        return {"ok": False, "error": "pyserial no instalado."}
+    if not (serial_conn and getattr(serial_conn, "is_open", False)):
+        if not open_serial():
+            return {"ok": False, "error": f"Sin conexión serial"}
+    try:
+        serial_conn.write((cmd.strip() + "\n").encode("utf-8"))
+        time.sleep(0.05)
+        resp = ""
+        timeout = time.time() + 0.5
+        while time.time() < timeout:
+            if serial_conn.in_waiting:
+                line = serial_conn.readline().decode('utf-8', errors='ignore').strip()
+                if line:
+                    resp += line + "\n"
+            else:
+                time.sleep(0.02)
+        return {"ok": True, "resp": resp}
+    except Exception as e:
+        try:
+            serial_conn.close()
+        except Exception:
+            pass
+        serial_conn = None
+        return {"ok": False, "error": f"Error serial: {e}"}
+
+# ----------------------- Parser por Reglas Mejorado -----------------------
+def normalize_text(text):
+    """Normaliza texto para procesamiento"""
+    text = text.lower()
+    # Normalizar acentos
+    text = text.replace('á', 'a').replace('é', 'e').replace('í', 'i')
+    text = text.replace('ó', 'o').replace('ú', 'u').replace('ñ', 'n')
+    return text
+
+def find_rooms_in_text(text):
+    """Encuentra habitaciones mencionadas en el texto"""
+    text_norm = normalize_text(text)
+    found = []
+    
+    for room, synonyms in ROOMS.items():
+        for syn in synonyms:
+            if syn.lower() in text_norm:
+                if room not in found:
+                    found.append(room)
+                break
+    
+    return found
+
+def parse_smart_command(text):
+    """
+    Parser inteligente de comandos con todas las variantes
+    """
+    text_norm = normalize_text(text)
+    
+    # Detectar palabras clave
+    has_on = any(k in text_norm for k in ['enciende', 'encienda', 'encender', 'prende', 'prender', 'activa', 'activar'])
+    has_off = any(k in text_norm for k in ['apaga', 'apague', 'apagar', 'desactiva', 'desactivar'])
+    has_todas = any(k in text_norm for k in ['todas', 'todos', 'todo', 'las luces', 'las', 'luces'])
+    has_demas = any(k in text_norm for k in ['demas', 'demás', 'resto', 'otras'])
+    
+    # Buscar habitaciones mencionadas
+    rooms_found = find_rooms_in_text(text)
+    
+    # CASO 1: "enciende/apaga todas las luces" o "enciende/apaga las luces"
+    if has_todas and not rooms_found:
+        if has_on:
+            actions = [(r, "ON") for r in ROOMS.keys()]
+            return {"type": "actions", "actions": actions, "assistant_text": "Encendiendo todas las luces"}
+        elif has_off:
+            actions = [(r, "OFF") for r in ROOMS.keys()]
+            return {"type": "actions", "actions": actions, "assistant_text": "Apagando todas las luces"}
+    
+    # CASO 2: "enciende/apaga [habitación]" (solo una o varias habitaciones)
+    if rooms_found and not has_demas:
+        actions = []
+        if has_on:
+            actions = [(r, "ON") for r in rooms_found]
+            msg = f"Encendiendo {', '.join(rooms_found).lower()}"
+        elif has_off:
+            actions = [(r, "OFF") for r in rooms_found]
+            msg = f"Apagando {', '.join(rooms_found).lower()}"
+        else:
+            return None
+        
+        return {"type": "actions", "actions": actions, "assistant_text": msg}
+    
+    # CASO 3: "enciende X y apaga las demás" o "apaga X y enciende las demás"
+    if rooms_found and has_demas:
+        actions = []
+        
+        if has_on and has_off:
+            # Tiene ambos: enciende algunas, apaga las demás
+            if text_norm.find('enciende') < text_norm.find('apaga'):
+                # "enciende X y apaga las demás"
+                for r in ROOMS.keys():
+                    if r in rooms_found:
+                        actions.append((r, "ON"))
+                    else:
+                        actions.append((r, "OFF"))
+                msg = f"Encendiendo {', '.join(rooms_found).lower()} y apagando las demás"
+            else:
+                # "apaga X y enciende las demás"
+                for r in ROOMS.keys():
+                    if r in rooms_found:
+                        actions.append((r, "OFF"))
+                    else:
+                        actions.append((r, "ON"))
+                msg = f"Apagando {', '.join(rooms_found).lower()} y encendiendo las demás"
+        elif has_on:
+            # Solo "enciende X y las demás" (interpretar como enciende X y apaga demás)
+            for r in ROOMS.keys():
+                if r in rooms_found:
+                    actions.append((r, "ON"))
+                else:
+                    actions.append((r, "OFF"))
+            msg = f"Encendiendo {', '.join(rooms_found).lower()} y apagando las demás"
+        elif has_off:
+            # Solo "apaga X y las demás" (interpretar como apaga X y enciende demás)
+            for r in ROOMS.keys():
+                if r in rooms_found:
+                    actions.append((r, "OFF"))
+                else:
+                    actions.append((r, "ON"))
+            msg = f"Apagando {', '.join(rooms_found).lower()} y encendiendo las demás"
+        
+        return {"type": "actions", "actions": actions, "assistant_text": msg}
+    
+    return None
+
+# ----------------------- IA Gemini (Opcional) -----------------------
+def ia_interpret_gemini(text):
+    """Intenta usar Gemini, pero con schema simplificado"""
+    if client is None:
+        return None
+
+    try:
+        system_instruction = (
+            "Eres un asistente para controlar luces. Habitaciones: SALA, CUARTO, BANIO, COCINA, PATIO.\n"
+            "Responde en JSON: {\"commands\": [\"SALA ON\", \"COCINA OFF\", ...], \"message\": \"texto respuesta\"}\n"
+            "Ejemplos:\n"
+            "- 'enciende todas' -> {\"commands\": [\"SALA ON\", \"CUARTO ON\", \"BANIO ON\", \"COCINA ON\", \"PATIO ON\"]}\n"
+            "- 'apaga la sala' -> {\"commands\": [\"SALA OFF\"]}\n"
+            "- 'enciende cocina y apaga las demás' -> {\"commands\": [\"COCINA ON\", \"SALA OFF\", \"CUARTO OFF\", \"BANIO OFF\", \"PATIO OFF\"]}"
+        )
+        
+        response = client.models.generate_content(
+            model=IA_MODEL,
+            contents=[text],
+            config=types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                response_mime_type="application/json"
+            )
+        )
+        
+        txt = getattr(response, "text", None) or str(response)
+        data = json.loads(txt)
+        
+        commands = data.get("commands", [])
+        actions = []
+        
+        for cmd in commands:
+            parts = cmd.strip().split()
+            if len(parts) == 2:
+                room = parts[0].upper()
+                action = parts[1].upper()
+                if room in ROOMS and action in ("ON", "OFF"):
+                    actions.append((room, action))
+        
+        if actions:
+            return {
+                "type": "actions",
+                "actions": actions,
+                "assistant_text": data.get("message", "Comandos ejecutados")
+            }
+    except Exception as e:
+        print("[WARN] Gemini error:", e)
+    
+    return None
+
+# ----------------------- Flask app -----------------------
+app = Flask(__name__, static_folder=".", static_url_path="")
+
+@app.route("/")
+def index():
+    return send_from_directory(app.root_path, "index.html")
+
+@app.route("/api/rooms", methods=["GET"])
+def api_rooms():
+    return jsonify({"ok": True, "rooms": list(ROOMS.keys())})
+
+@app.route("/api/command", methods=["POST"])
+def api_command():
+    data = request.json or {}
+    text = (data.get("text") or "").strip()
+    direct = bool(data.get("direct", False))
+
+    if not text:
+        return jsonify({"ok": False, "error": "No text provided"}), 400
+
+    # Comando directo
+    if direct:
+        m = re.match(r"^\s*([A-Za-z0-9_]+)\s+(ON|OFF|TOGGLE)\s*$", text.strip(), re.IGNORECASE)
+        if m:
+            room = m.group(1).upper()
+            action = m.group(2).upper()
+            if room not in ROOMS:
+                return jsonify({"ok": False, "error": f"Habitación desconocida: {room}"}), 400
+            cmd = f"{room} {action}"
+            sent = send_cmd_to_arduino(cmd)
+            spoken = f"{room} {action.lower()}"
+            return jsonify({
+                "ok": sent.get("ok", False),
+                "action": action,
+                "room": room,
+                "serial_resp": sent.get("resp"),
+                "error": sent.get("error"),
+                "spoken_text": spoken
+            })
+        else:
+            return jsonify({"ok": False, "error": "Formato inválido"}), 400
+
+    # Primero intentar parser por reglas (más confiable)
+    parsed = parse_smart_command(text)
+    
+    # Si parser por reglas no funcionó, intentar Gemini
+    if not parsed:
+        parsed = ia_interpret_gemini(text) if client else None
+    
+    # Si ninguno funcionó, error
+    if not parsed:
+        return jsonify({
+            "ok": False,
+            "error": "No pude interpretar el comando. Intenta ser más específico.",
+            "spoken_text": "No entendí el comando"
+        }), 200
+
+    if parsed.get("type") == "ask":
+        return jsonify({
+            "ok": False,
+            "detected": "ASK",
+            "error": parsed.get("assistant_text", "¿Qué habitaciones?"),
+            "spoken_text": parsed.get("assistant_text", "¿Qué habitaciones?")
+        }), 200
+
+    if parsed.get("type") != "actions":
+        return jsonify({
+            "ok": False,
+            "error": "No detecté comandos válidos.",
+            "spoken_text": "No detecté comandos"
+        }), 200
+
+    # Ejecutar acciones
+    actions = parsed.get("actions", [])
+    results = []
+    for room, action in actions:
+        cmd = f"{room} {action}"
+        res = send_cmd_to_arduino(cmd)
+        results.append({
+            "cmd": cmd,
+            "ok": res.get("ok", False),
+            "resp": res.get("resp"),
+            "error": res.get("error")
+        })
+
+    assistant_text = parsed.get("assistant_text", "Comandos ejecutados")
+    
+    return jsonify({
+        "ok": True,
+        "actions_sent": results,
+        "assistant_text": assistant_text,
+        "spoken_text": assistant_text
+    })
+
+if __name__ == "__main__":
+    port = APP_PORT
+    serial_info = find_serial_port()
+    print(f"[INFO] Servidor en http://0.0.0.0:{port}")
+    print(f"[INFO] Puerto serial: {serial_info} ({SERIAL_BAUD} baud)")
+    app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)

@@ -1,0 +1,123 @@
+# app.py (versión corregida: sin reloader + reconexión serial)
+import os
+import time
+import json
+from flask import Flask, request, jsonify, send_from_directory
+
+# Serial: pyserial
+try:
+    import serial
+    from serial.tools import list_ports
+except Exception:
+    serial = None
+    list_ports = None
+
+APP_PORT = int(os.getenv("APP_PORT", "5000"))
+SERIAL_BAUD = int(os.getenv("SERIAL_BAUD", "115200"))
+
+def find_serial_port():
+    port_env = os.getenv("SERIAL_PORT")
+    if port_env:
+        return port_env
+    if list_ports is None:
+        return None
+    candidates = [p.device for p in list_ports.comports()]
+    common_order = ["COM3","COM4","COM5","/dev/ttyACM0","/dev/ttyUSB0","/dev/ttyUSB1","/dev/ttyACM1"]
+    for c in common_order:
+        if c in candidates:
+            return c
+    if candidates:
+        return candidates[0]
+    return None
+
+serial_conn = None
+serial_port_name = find_serial_port() or os.getenv("SERIAL_PORT") or "COM5"
+
+def open_serial():
+    """Intenta abrir el puerto serial. Devuelve True si ok."""
+    global serial_conn, serial_port_name
+    if serial is None:
+        print("[WARN] pyserial no disponible. Instala: python -m pip install pyserial")
+        return False
+    try:
+        # Si ya está abierto, verificar
+        if serial_conn and getattr(serial_conn, "is_open", False):
+            return True
+        # Intentar abrir
+        serial_conn = serial.Serial(serial_port_name, SERIAL_BAUD, timeout=1)
+        time.sleep(1.5)  # esperar reset si aplica
+        print(f"[INFO] Conectado a {serial_port_name} @ {SERIAL_BAUD}bps")
+        return True
+    except Exception as e:
+        serial_conn = None
+        print(f"[WARN] No se pudo abrir puerto {serial_port_name}: {e}")
+        return False
+
+# Intentar abrir al inicio (no lanzar excepción si falla)
+_opened = open_serial()
+
+app = Flask(__name__, static_folder="static", static_url_path="/static")
+
+def send_cmd_to_arduino(cmd):
+    """Enviar comando; si serial cerrado, intentar reabrir una vez."""
+    global serial_conn
+    if not (serial_conn and getattr(serial_conn, "is_open", False)):
+        # reintentar abrir
+        opened = open_serial()
+        if not opened:
+            return {"ok": False, "error": f"No serial connection (tried {serial_port_name})"}
+    try:
+        serial_conn.write((cmd.strip() + "\n").encode('utf-8'))
+        # leer respuesta breve
+        time.sleep(0.05)
+        resp = ""
+        while serial_conn.in_waiting:
+            line = serial_conn.readline().decode('utf-8', errors='ignore').strip()
+            if line:
+                resp += line + "\n"
+        if resp:
+            print(f"[SERIAL RESP] {resp.strip()}")
+        return {"ok": True, "resp": resp}
+    except Exception as e:
+        # si falla durante el write, cerrar y marcar desconectado
+        try:
+            serial_conn.close()
+        except Exception:
+            pass
+        serial_conn = None
+        return {"ok": False, "error": f"Serial write error: {e}"}
+
+def local_interpret(text):
+    t = text.lower()
+    if any(w in t for w in ["encender","prender","enciende","encienda","activa","on","prende"]):
+        return "ON"
+    if any(w in t for w in ["apagar","apaga","apágalo","off","desactivar","apague","apágalas"]):
+        return "OFF"
+    if any(w in t for w in ["alternar","toggle","cambia","cambiar","intercambiar","toogle","voltear"]):
+        return "TOGGLE"
+    return None
+
+@app.route("/")
+def index():
+    return send_from_directory("static", "index.html")
+
+@app.route("/api/command", methods=["POST"])
+def api_command():
+    data = request.json or {}
+    text = data.get("text","").strip()
+    if not text:
+        return jsonify({"ok": False, "error": "No text provided"}), 400
+
+    action = local_interpret(text)
+    if action is None:
+        return jsonify({"ok": False, "error": "No action detected", "detected": None}), 200
+
+    result = send_cmd_to_arduino(action)
+    # Devolver 200 siempre (pero con ok false si falla), para que la web reciba la respuesta y muestre el error.
+    return jsonify({"ok": result["ok"], "action": action, "serial_resp": result.get("resp"), "error": result.get("error")})
+
+if __name__ == "__main__":
+    print(f"Servidor arrancando en http://0.0.0.0:{APP_PORT}")
+    print(f"(Intentando usar puerto serial: {serial_port_name})")
+    # IMPORTANT: desactivar reloader para evitar que el puerto sea intentado 2 veces
+    app.run(host="0.0.0.0", port=APP_PORT, debug=False, use_reloader=False)

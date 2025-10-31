@@ -1,0 +1,146 @@
+// ==== Definiciones de pines ====
+#define LED_SALA_PIN 8        // Tiene botón físico
+#define BUTTON_SALA_PIN 2
+
+#define LED_CUARTO_PIN 9
+#define LED_BANIO_PIN 10
+#define LED_COCINA_PIN 11
+#define LED_PATIO_PIN 12
+
+// ==== Variables ====
+byte lastButtonState = HIGH;
+byte ledSalaState = LOW;
+
+byte ledCuartoState = LOW;
+byte ledBanioState = LOW;
+byte ledCocinaState = LOW;
+byte ledPatioState = LOW;
+
+void setup() {
+  Serial.begin(115200);
+  delay(100);
+
+  // --- Configurar pines de LEDs ---
+  pinMode(LED_SALA_PIN, OUTPUT);
+  pinMode(LED_CUARTO_PIN, OUTPUT);
+  pinMode(LED_BANIO_PIN, OUTPUT);
+  pinMode(LED_COCINA_PIN, OUTPUT);
+  pinMode(LED_PATIO_PIN, OUTPUT);
+
+  // --- Configurar botón físico ---
+  pinMode(BUTTON_SALA_PIN, INPUT_PULLUP);
+
+  // Estado inicial de todos los LEDs
+  digitalWrite(LED_SALA_PIN, ledSalaState);
+  digitalWrite(LED_CUARTO_PIN, ledCuartoState);
+  digitalWrite(LED_BANIO_PIN, ledBanioState);
+  digitalWrite(LED_COCINA_PIN, ledCocinaState);
+  digitalWrite(LED_PATIO_PIN, ledPatioState);
+
+  Serial.println("Sistema listo. Esperando comandos...");
+}
+
+void loop() {
+  // ====== 1️⃣ Control con botón físico (solo sala) ======
+  byte buttonState = digitalRead(BUTTON_SALA_PIN);
+
+  if (buttonState != lastButtonState) {
+    delay(20); // debounce
+    buttonState = digitalRead(BUTTON_SALA_PIN);
+    if (buttonState != lastButtonState) {
+      lastButtonState = buttonState;
+      if (buttonState == LOW) { // botón presionado
+        ledSalaState = !ledSalaState;
+        digitalWrite(LED_SALA_PIN, ledSalaState);
+        Serial.println(ledSalaState ? "SALA:ON" : "SALA:OFF");
+      }
+    }
+  }
+
+  // ====== 2️⃣ Control por comandos Serial ======
+  if (Serial.available()) {
+    String cmd = Serial.readStringUntil('\n');
+    cmd.trim();
+    cmd.toUpperCase();
+
+    // --- Sala ---
+    if (cmd == "SALA ON") {
+      ledSalaState = HIGH;
+      digitalWrite(LED_SALA_PIN, ledSalaState);
+      Serial.println("OK:SALA ON");
+    } else if (cmd == "SALA OFF") {
+      ledSalaState = LOW;
+      digitalWrite(LED_SALA_PIN, ledSalaState);
+      Serial.println("OK:SALA OFF");
+    } else if (cmd == "SALA TOGGLE") {
+      ledSalaState = !ledSalaState;
+      digitalWrite(LED_SALA_PIN, ledSalaState);
+      Serial.println("OK:SALA TOGGLE");
+    }
+
+    // --- Cuarto ---
+    else if (cmd == "CUARTO ON") {
+      ledCuartoState = HIGH;
+      digitalWrite(LED_CUARTO_PIN, ledCuartoState);
+      Serial.println("OK:CUARTO ON");
+    } else if (cmd == "CUARTO OFF") {
+      ledCuartoState = LOW;
+      digitalWrite(LED_CUARTO_PIN, ledCuartoState);
+      Serial.println("OK:CUARTO OFF");
+    } else if (cmd == "CUARTO TOGGLE") {
+      ledCuartoState = !ledCuartoState;
+      digitalWrite(LED_CUARTO_PIN, ledCuartoState);
+      Serial.println("OK:CUARTO TOGGLE");
+    }
+
+    // --- Baño ---
+    else if (cmd == "BANIO ON") {
+      ledBanioState = HIGH;
+      digitalWrite(LED_BANIO_PIN, ledBanioState);
+      Serial.println("OK:BANIO ON");
+    } else if (cmd == "BANIO OFF") {
+      ledBanioState = LOW;
+      digitalWrite(LED_BANIO_PIN, ledBanioState);
+      Serial.println("OK:BANIO OFF");
+    } else if (cmd == "BANIO TOGGLE") {
+      ledBanioState = !ledBanioState;
+      digitalWrite(LED_BANIO_PIN, ledBanioState);
+      Serial.println("OK:BANIO TOGGLE");
+    }
+
+    // --- Cocina ---
+    else if (cmd == "COCINA ON") {
+      ledCocinaState = HIGH;
+      digitalWrite(LED_COCINA_PIN, ledCocinaState);
+      Serial.println("OK:COCINA ON");
+    } else if (cmd == "COCINA OFF") {
+      ledCocinaState = LOW;
+      digitalWrite(LED_COCINA_PIN, ledCocinaState);
+      Serial.println("OK:COCINA OFF");
+    } else if (cmd == "COCINA TOGGLE") {
+      ledCocinaState = !ledCocinaState;
+      digitalWrite(LED_COCINA_PIN, ledCocinaState);
+      Serial.println("OK:COCINA TOGGLE");
+    }
+
+    // --- Patio ---
+    else if (cmd == "PATIO ON") {
+      ledPatioState = HIGH;
+      digitalWrite(LED_PATIO_PIN, ledPatioState);
+      Serial.println("OK:PATIO ON");
+    } else if (cmd == "PATIO OFF") {
+      ledPatioState = LOW;
+      digitalWrite(LED_PATIO_PIN, ledPatioState);
+      Serial.println("OK:PATIO OFF");
+    } else if (cmd == "PATIO TOGGLE") {
+      ledPatioState = !ledPatioState;
+      digitalWrite(LED_PATIO_PIN, ledPatioState);
+      Serial.println("OK:PATIO TOGGLE");
+    }
+
+    // --- Comando desconocido ---
+    else {
+      Serial.println("UNKNOWN_CMD:" + cmd);
+    }
+  }
+}

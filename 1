@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Control voz - Arduino</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: system-ui, Arial; max-width:800px; margin:30px auto; padding:10px; }
+    button { font-size:18px; padding:10px 16px; margin:6px; }
+    #log { white-space: pre-wrap; border:1px solid #ddd; padding:10px; height:200px; overflow:auto; }
+    .status { font-weight:bold; }
+    input { font-size:16px; padding:8px; }
+  </style>
+</head>
+<body>
+  <h1>Control por voz - Arduino</h1>
+  <p>Pulsa <b>Hablar</b> y di frases como <i>"encender sala"</i>, <i>"apagar sala"</i>, <i>"prender luces"</i>.</p>
+  <button id="startBtn">🎤 Hablar</button>
+  <button id="stopBtn" disabled>⏹ Detener</button>
+  <button id="toggleBtn">🔁 Toggle</button>
+  <div>
+    <input id="textInput" placeholder="ó escribe aquí y pulsa Enviar" style="width:70%" />
+    <button id="sendText">Enviar</button>
+  </div>
+  <p>Estado: <span id="status" class="status">desconocido</span></p>
+  <h3>Log</h3>
+  <div id="log"></div>
+
+<script>
+const startBtn = document.getElementById('startBtn');
+const stopBtn = document.getElementById('stopBtn');
+const toggleBtn = document.getElementById('toggleBtn');
+const logDiv = document.getElementById('log');
+const statusSpan = document.getElementById('status');
+const textInput = document.getElementById('textInput');
+const sendText = document.getElementById('sendText');
+
+function log(s){
+  logDiv.textContent = (new Date()).toLocaleTimeString() + " — " + s + "\n" + logDiv.textContent;
+}
+
+async function sendCommandText(text){
+  log("Enviando texto: " + text);
+  statusSpan.textContent = "enviando...";
+  try {
+    const r = await fetch('/api/command', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({text})
+    });
+    const j = await r.json();
+    if (j.ok) {
+      log("Acción: " + j.action + " | Respuesta serial: " + (j.serial_resp || '').trim());
+      statusSpan.textContent = "última acción: " + j.action;
+    } else {
+      log("No se ejecutó: " + (j.error || JSON.stringify(j)));
+      statusSpan.textContent = "error";
+    }
+  } catch (e){
+    log("Error conexión: " + e);
+    statusSpan.textContent = "sin conexión con servidor";
+  }
+}
+
+// botón enviar por texto
+sendText.addEventListener('click', ()=> {
+  const t = textInput.value.trim();
+  if (t) sendCommandText(t);
+});
+
+// Toggle directo
+toggleBtn.addEventListener('click', ()=> sendCommandText("toggle"));
+
+// Web Speech API
+let recognition;
+if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
+  log("Tu navegador no soporta Web Speech API. Usa Chrome/Edge para hablar.");
+} else {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  recognition = new SpeechRecognition();
+  recognition.lang = 'es-ES';
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+  recognition.onresult = (event) => {
+    const text = event.results[0][0].transcript;
+    log("Texto reconocido: " + text);
+    sendCommandText(text);
+  };
+  recognition.onerror = (e) => log("Speech error: " + (e.error || JSON.stringify(e)));
+  recognition.onend = ()=> {
+    stopBtn.disabled = true;
+    startBtn.disabled = false;
+  };
+
+  startBtn.addEventListener('click', () => {
+    try {
+      recognition.start();
+      startBtn.disabled = true;
+      stopBtn.disabled = false;
+      log("Escuchando...");
+    } catch(err) {
+      log("No se pudo iniciar reconocimiento: " + err);
+    }
+  });
+  stopBtn.addEventListener('click', ()=> {
+    if (recognition) recognition.stop();
+    stopBtn.disabled = true;
+    startBtn.disabled = false;
+    log("Detenido.");
+  });
+}
+</script>
+</body>
+</html>

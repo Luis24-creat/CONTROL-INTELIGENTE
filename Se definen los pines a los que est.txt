@@ -1,0 +1,75 @@
+// Se definen los pines a los que están conectados los componentes
+int ledPin = 13;   // Pin para el LED
+int sensorPin = 7; // Pin para el sensor PIR
+
+// Variable para almacenar el estado del sensor
+int sensorState = LOW;
+
+// Variable para almacenar la lectura del sensor
+int val = 0;
+
+// Variables para el control de tiempo de inactividad (timeout)
+unsigned long lastMotionTime; // Almacena el tiempo en que se detectó el último movimiento
+const long timeoutDelay = 5000; // 5 segundos (5000 milisegundos)
+
+// Variables para el control del tiempo de impresión (cada segundo)
+unsigned long lastPrintTime;
+const long printInterval = 1000; // 1 segundo (1000 milisegundos)
+
+// Tiempo para que el sensor se estabilice al inicio
+const long stabilizationTime = 20000; // 20 segundos
+
+void setup() {
+  // Inicializa el pin del LED como salida
+  pinMode(ledPin, OUTPUT);
+  // Inicializa el pin del sensor como entrada
+  pinMode(sensorPin, INPUT);
+  // Inicializa el monitor serial para depuración
+  Serial.begin(9600);
+
+  // Mensaje de inicio
+  Serial.println("Sensor PIR inicializando...");
+  // Espera para que el sensor se estabilice
+  delay(stabilizationTime);
+  // Mensaje para indicar que el sensor está listo
+  Serial.println("Sensor PIR listo. Se ha completado la estabilización.");
+}
+
+void loop() {
+  // Lee el valor del pin del sensor
+  val = digitalRead(sensorPin);
+
+  // Comprueba si se ha detectado movimiento
+  if (val == HIGH) {
+    // Si se detecta movimiento, enciende el LED
+    digitalWrite(ledPin, HIGH);
+    // Reinicia el temporizador de inactividad
+    lastMotionTime = millis();
+    
+    // Si el estado anterior era "sin movimiento", imprime un mensaje y actualiza el estado
+    if (sensorState == LOW) {
+      Serial.println("¡Movimiento detectado!");
+      sensorState = HIGH;
+      // Reinicia el temporizador de impresión para empezar a contar
+      lastPrintTime = millis();
+    }
+    
+    // Si el estado actual es "con movimiento", imprime un mensaje cada segundo
+    if (millis() - lastPrintTime >= printInterval) {
+      Serial.println("hay movimiento");
+      lastPrintTime = millis(); // Actualiza el temporizador de impresión
+    }
+  } else {
+    // Si no hay movimiento, comprueba si han pasado 5 segundos desde el último movimiento
+    if ((millis() - lastMotionTime) > timeoutDelay) {
+      // Si el temporizador ha expirado, apaga el LED
+      digitalWrite(ledPin, LOW);
+
+      // Si el estado anterior era "con movimiento", imprime un mensaje y actualiza el estado
+      if (sensorState == HIGH) {
+        Serial.println("Movimiento detenido");
+        sensorState = LOW;
+      }
+    }
+  }
+}

@@ -1,0 +1,214 @@
+# app.py (versión con integración de IA de Gemini y clave hardcodeada para pruebas)
+import os
+import time
+import json
+from flask import Flask, request, jsonify, send_from_directory
+
+# -> IMPORTACIONES PARA LA API DE GOOGLE GEMINI
+try:
+    from google import genai
+    from google.genai import types
+except ImportError:
+    print("[ERROR] Por favor, instala: pip install google-genai")
+    genai = None
+    types = None
+
+# Serial: pyserial
+try:
+    import serial
+    from serial.tools import list_ports
+except Exception:
+    serial = None
+    list_ports = None
+
+# ----------------------------------------------------
+# CONFIGURACIÓN GLOBAL
+# ----------------------------------------------------
+APP_PORT = int(os.getenv("APP_PORT", "5000"))
+SERIAL_BAUD = int(os.getenv("SERIAL_BAUD", "115200"))
+IA_MODEL = 'gemini-2.5-flash' # Modelo rápido para clasificación
+# CLAVE API: Insertada directamente para evitar el error de inicialización en el entorno de prueba
+# NOTA: En producción, se recomienda usar os.getenv("GEMINI_API_KEY") por seguridad.
+GEMINI_API_KEY = "AIzaSyCKEUm02xaQMdPNa-f8lYFJwOlmuBG_08I" 
+
+# ----------------------------------------------------
+# CONFIGURACIÓN E INICIALIZACIÓN DE LA IA
+# ----------------------------------------------------
+client = None
+if genai:
+    try:
+        # Inicializa el cliente usando la clave insertada o la variable de entorno
+        client = genai.Client(api_key=GEMINI_API_KEY or os.getenv("GEMINI_API_KEY"))
+        print(f"[INFO] Cliente de Gemini inicializado con modelo {IA_MODEL}.")
+    except Exception as e:
+        client = None
+        print(f"[ERROR] No se pudo inicializar el cliente de Gemini. Error: {e}")
+
+# ----------------------------------------------------
+# FUNCIONES SERIAL
+# ----------------------------------------------------
+
+def find_serial_port():
+    """Intenta encontrar automáticamente el puerto serial Arduino."""
+    port_env = os.getenv("SERIAL_PORT")
+    if port_env:
+        return port_env
+    if list_ports is None:
+        return None
+    candidates = [p.device for p in list_ports.comports()]
+    common_order = ["COM3","COM4","COM5","/dev/ttyACM0","/dev/ttyUSB0","/dev/ttyUSB1","/dev/ttyACM1"]
+    for c in common_order:
+        if c in candidates:
+            return c
+    if candidates:
+        return candidates[0]
+    return None
+
+serial_conn = None
+serial_port_name = (os.getenv("SERIAL_PORT") or find_serial_port() or "COM5")
+
+def open_serial():
+    """Intenta abrir la conexión serial al Arduino."""
+    global serial_conn, serial_port_name
+    if serial is None:
+        print("[WARN] pyserial no disponible. Instala: python -m pip install pyserial")
+        return False
+    try:
+        if serial_conn and getattr(serial_conn, "is_open", False):
+            return True
+        serial_conn = serial.Serial(serial_port_name, SERIAL_BAUD, timeout=1)
+        time.sleep(1.5) # Esperar reset
+        print(f"[INFO] Conectado a {serial_port_name} @ {SERIAL_BAUD}bps")
+        return True
+    except Exception as e:
+        serial_conn = None
+        print(f"[WARN] No se pudo abrir puerto {serial_port_name}. Asegúrate de que Arduino no lo esté usando. Error: {e}")
+        return False
+
+# Intentar abrir la conexión al inicio
+_opened = open_serial()
+
+def send_cmd_to_arduino(cmd):
+    """Envía un comando (ON, OFF, TOGGLE) al Arduino y espera una respuesta."""
+    global serial_conn
+    if not (serial_conn and getattr(serial_conn, "is_open", False)):
+        opened = open_serial()
+        if not opened:
+            return {"ok": False, "error": f"No serial connection (tried {serial_port_name})"}
+    try:
+        serial_conn.write((cmd.strip() + "\n").encode('utf-8'))
+        time.sleep(0.05)
+        resp = ""
+        while serial_conn.in_waiting:
+            line = serial_conn.readline().decode('utf-8', errors='ignore').strip()
+            if line:
+                resp += line + "\n"
+        
+        return {"ok": True, "resp": resp}
+    except Exception as e:
+        try:
+            serial_conn.close()
+        except Exception:
+            pass
+        serial_conn = None
+        return {"ok": False, "error": f"Serial write error: {e}"}
+
+# ----------------------------------------------------
+# FUNCIÓN DE INTERPRETACIÓN CON IA
+# ----------------------------------------------------
+def ia_interpret(text):
+    """
+    Interpreta el texto usando la IA para obtener una acción de comando.
+    """
+    if client is None:
+        return {"action": "ERROR", "processed_text": "IA no inicializada. Por favor, revisa tu clave API."}
+
+    system_instruction = (
+        "Eres un asistente de domótica que controla el foco de una sala. Tu tarea es analizar "
+        "el texto de entrada, identificar la intención y corregir la gramática/ortografía si es necesario. "
+        "Para el foco, las acciones son: 'ON' (encender, prender, activar), 'OFF' (apagar, desactivar), o 'TOGGLE' (alternar, cambiar). "
+        "Si el comando no es claro o no está relacionado con las luces, usa 'NONE'. "
+        "Debes responder SOLO con un objeto JSON en este formato: "
+        "{'action': 'ON'|'OFF'|'TOGGLE'|'NONE', 'processed_text': 'El comando corregido o interpretado'}"
+    )
+    
+    try:
+        response = client.models.generate_content(
+            model=IA_MODEL,
+            contents=[text],
+            config=types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                response_mime_type="application/json",
+                response_schema=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "action": types.Schema(type=types.Type.STRING, description="ON, OFF, TOGGLE, o NONE"),
+                        "processed_text": types.Schema(type=types.Type.STRING, description="El texto del comando interpretado o corregido")
+                    }
+                )
+            )
+        )
+        print("[DEBUG] Respuesta cruda de Gemini:", response.text)
+
+        # Parsear la respuesta JSON
+        data = json.loads(response.text)
+        action = data.get("action", "NONE").upper()
+        processed_text = data.get("processed_text", text)
+
+        if action in ["ON", "OFF", "TOGGLE"]:
+            return {"action": action, "processed_text": processed_text}
+        
+        return {"action": "NONE", "processed_text": processed_text}
+
+    except Exception as e:
+        print(f"[ERROR] Fallo en la llamada a la API de Gemini: {e}")
+        return {"action": "ERROR", "processed_text": "Error de comunicación con la IA"}
+
+# ----------------------------------------------------
+# RUTAS DE FLASK
+# ----------------------------------------------------
+
+app = Flask(__name__, static_folder="static", static_url_path="/static")
+
+@app.route("/")
+def index():
+    # Usa app.root_path que apunta al directorio de app.py (CORRECCIÓN FINAL PARA 404)
+    return send_from_directory(app.root_path, "index.html")
+
+@app.route("/api/command", methods=["POST"])
+def api_command():
+    data = request.json or {}
+    text = data.get("text","").strip()
+    
+    if not text:
+        return jsonify({"ok": False, "error": "No text provided"}), 400
+
+    # 1. Interpretación con IA
+    ia_result = ia_interpret(text)
+    action = ia_result["action"]
+    processed_text = ia_result["processed_text"]
+
+    if action in ["NONE", "ERROR"]:
+        return jsonify({
+            "ok": False, 
+            "error": ia_result.get("processed_text", "La IA no detectó un comando válido (ON/OFF/TOGGLE) o hubo un error."), 
+            "detected": action,
+            "processed_text": processed_text
+        }), 200
+
+    # 2. Envío de comando al Arduino
+    result = send_cmd_to_arduino(action)
+    
+    # 3. Devolver resultado
+    return jsonify({
+        "ok": result["ok"], 
+        "action": action, 
+        "processed_text": processed_text, 
+        "serial_resp": result.get("resp"), 
+        "error": result.get("error")
+    })
+
+if __name__ == "__main__":
+    print(f"Servidor arrancando en http://0.0.0.0:{APP_PORT}")
+    print(f"(Intentando usar puerto serial: {serial_port_name})")
+    app.run(host="0.0.0.0", port=APP_PORT, debug=False, use_reloader=False)

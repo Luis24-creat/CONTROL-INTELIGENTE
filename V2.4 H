@@ -1,0 +1,667 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8" />
+    <title>Control de Luces</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        :root {
+            --bg: #0f0f0f;
+            --card: #1a1a1a;
+            --border: #2a2a2a;
+            --text: #e0e0e0;
+            --muted: #808080;
+            --accent: #3b82f6;
+            --success: #10b981;
+            --danger: #ef4444;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            display: grid;
+            grid-template-columns: 1fr 320px;
+            gap: 20px;
+        }
+
+        header {
+            grid-column: 1 / -1;
+            margin-bottom: 10px;
+        }
+
+        h1 {
+            font-size: 24px;
+            font-weight: 600;
+            margin-bottom: 5px;
+            color: var(--text);
+        }
+
+        .subtitle {
+            font-size: 14px;
+            color: var(--muted);
+        }
+
+        .card {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 20px;
+        }
+
+        .main-panel {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .input-section {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .input-group {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+
+        input[type="text"] {
+            flex: 1;
+            padding: 12px 16px;
+            font-size: 15px;
+            background: var(--bg);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            color: var(--text);
+            transition: border-color 0.2s;
+        }
+
+        input[type="text"]:focus {
+            outline: none;
+            border-color: var(--accent);
+        }
+
+        input[type="text"]::placeholder {
+            color: var(--muted);
+        }
+
+        button {
+            padding: 10px 18px;
+            font-size: 14px;
+            font-weight: 500;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--card);
+            color: var(--text);
+            cursor: pointer;
+            transition: all 0.2s;
+            white-space: nowrap;
+        }
+
+        button:hover:not(:disabled) {
+            background: var(--border);
+            transform: translateY(-1px);
+        }
+
+        button:active:not(:disabled) {
+            transform: translateY(0);
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .btn-primary {
+            background: var(--accent);
+            border-color: var(--accent);
+        }
+
+        .btn-primary:hover:not(:disabled) {
+            background: #2563eb;
+        }
+
+        .voice-controls {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+
+        .status {
+            font-size: 13px;
+            color: var(--muted);
+            padding: 0 10px;
+        }
+
+        .status.active {
+            color: var(--success);
+            font-weight: 600;
+        }
+
+        .transcript-box {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 14px;
+            min-height: 70px;
+            font-size: 14px;
+            color: var(--text);
+            display: none;
+            animation: fadeIn 0.3s;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(-5px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .transcript-box.show {
+            display: block;
+        }
+
+        .transcript-label {
+            font-size: 11px;
+            color: var(--accent);
+            margin-bottom: 6px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .transcript-text {
+            color: var(--text);
+            line-height: 1.6;
+            margin-bottom: 10px;
+        }
+
+        .remote-control {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .room-control {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            transition: all 0.3s;
+        }
+
+        .room-control:hover {
+            border-color: var(--accent);
+            transform: translateY(-2px);
+        }
+
+        .room-name {
+            font-size: 15px;
+            font-weight: 600;
+            color: var(--text);
+            text-align: center;
+            margin-bottom: 4px;
+        }
+
+        .room-toggle {
+            width: 100%;
+            height: 50px;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: 600;
+            border: none;
+            cursor: pointer;
+            transition: all 0.3s;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .room-toggle.on {
+            background: var(--success);
+            color: white;
+            box-shadow: 0 0 20px rgba(16, 185, 129, 0.3);
+        }
+
+        .room-toggle.off {
+            background: var(--danger);
+            color: white;
+            box-shadow: 0 0 20px rgba(239, 68, 68, 0.3);
+        }
+
+        .room-toggle:hover {
+            transform: scale(1.02);
+            box-shadow: 0 0 30px rgba(59, 130, 246, 0.4);
+        }
+
+        .room-toggle:active {
+            transform: scale(0.98);
+        }
+
+        .log-section h3 {
+            font-size: 16px;
+            margin-bottom: 12px;
+            color: var(--text);
+        }
+
+        #log {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 12px;
+            height: 180px;
+            overflow-y: auto;
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+            line-height: 1.6;
+            color: var(--muted);
+        }
+
+        #log::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        #log::-webkit-scrollbar-track {
+            background: var(--card);
+        }
+
+        #log::-webkit-scrollbar-thumb {
+            background: var(--border);
+            border-radius: 3px;
+        }
+
+        .log-time {
+            color: var(--accent);
+        }
+
+        .log-success {
+            color: var(--success);
+        }
+
+        .log-error {
+            color: var(--danger);
+        }
+
+        .log-ia {
+            color: #a78bfa;
+        }
+
+        .state-summary {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 12px;
+            font-size: 13px;
+            line-height: 1.8;
+            color: var(--muted);
+        }
+
+        .state-item {
+            display: flex;
+            justify-content: space-between;
+            padding: 4px 0;
+        }
+
+        .state-on {
+            color: var(--success);
+            font-weight: 600;
+        }
+
+        .state-off {
+            color: var(--danger);
+        }
+
+        @media (max-width: 900px) {
+            .container {
+                grid-template-columns: 1fr;
+            }
+
+            header {
+                text-align: center;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Control Inteligente de Luces</h1>
+            <div class="subtitle">Control por voz y manual</div>
+        </header>
+
+        <div class="main-panel">
+            <div class="card input-section">
+                <div class="input-group">
+                    <input id="textInput" type="text" placeholder="Ej: enciende la cocina y apaga las demás" />
+                    <button id="sendText" class="btn-primary">Enviar</button>
+                    <button id="speakToggle" title="Activar/Desactivar voz">🔊</button>
+                </div>
+
+                <div class="voice-controls">
+                    <button id="startBtn">🎤 Hablar</button>
+                    <button id="stopBtn" disabled>⏹ Detener</button>
+                    <span id="status" class="status">Listo</span>
+                </div>
+
+                <div id="transcriptBox" class="transcript-box">
+                    <div class="transcript-label">Escuchado:</div>
+                    <div id="transcriptText" class="transcript-text"></div>
+                    <div class="transcript-label">Respuesta IA:</div>
+                    <div id="responseText" class="transcript-text"></div>
+                </div>
+            </div>
+
+            <div class="card log-section">
+                <h3>Registro</h3>
+                <div id="log"></div>
+            </div>
+        </div>
+
+        <aside>
+            <div class="card">
+                <h3 style="font-size: 16px; margin-bottom: 16px;">Control Manual</h3>
+                <div class="remote-control" id="remoteRooms"></div>
+            </div>
+
+            <div class="card" style="margin-top: 20px;">
+                <h3 style="font-size: 16px; margin-bottom: 12px;">Estado Actual</h3>
+                <div id="stateSummary" class="state-summary"></div>
+            </div>
+        </aside>
+    </div>
+
+    <script>
+        const logDiv = document.getElementById('log');
+        const statusSpan = document.getElementById('status');
+        const textInput = document.getElementById('textInput');
+        const sendText = document.getElementById('sendText');
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const speakToggle = document.getElementById('speakToggle');
+        const remoteRoomsDiv = document.getElementById('remoteRooms');
+        const stateSummary = document.getElementById('stateSummary');
+        const transcriptBox = document.getElementById('transcriptBox');
+        const transcriptText = document.getElementById('transcriptText');
+        const responseText = document.getElementById('responseText');
+
+        let speechEnabled = true;
+        let rooms = [];
+        let roomStates = {};
+
+        function log(s, type = '') {
+            const time = new Date().toLocaleTimeString();
+            let className = '';
+            if (s.includes('✅')) className = 'log-success';
+            else if (s.includes('❌')) className = 'log-error';
+            else if (s.includes('🤖')) className = 'log-ia';
+            
+            logDiv.innerHTML = `<div><span class="log-time">${time}</span> — <span class="${className}">${s}</span></div>` + logDiv.innerHTML;
+        }
+
+        async function loadRooms() {
+            try {
+                const r = await fetch('/api/rooms');
+                const j = await r.json();
+                rooms = j.ok ? j.rooms : ["SALA", "CUARTO", "BANIO", "COCINA", "PATIO"];
+            } catch (e) {
+                rooms = ["SALA", "CUARTO", "BANIO", "COCINA", "PATIO"];
+            }
+            buildRemote();
+        }
+
+        function buildRemote() {
+            remoteRoomsDiv.innerHTML = '';
+            rooms.forEach(r => {
+                roomStates[r] = roomStates[r] || 'OFF';
+                
+                const div = document.createElement('div');
+                div.className = 'room-control';
+                
+                const name = document.createElement('div');
+                name.className = 'room-name';
+                name.textContent = r;
+                
+                const toggle = document.createElement('button');
+                toggle.className = `room-toggle ${roomStates[r].toLowerCase()}`;
+                toggle.textContent = roomStates[r];
+                toggle.onclick = () => toggleRoom(r);
+                toggle.dataset.room = r;
+                
+                div.appendChild(name);
+                div.appendChild(toggle);
+                remoteRoomsDiv.appendChild(div);
+            });
+            updateStateSummary();
+        }
+
+        async function toggleRoom(room) {
+            const newState = roomStates[room] === 'ON' ? 'OFF' : 'ON';
+            await sendDirect(`${room} ${newState}`);
+        }
+
+        async function sendDirect(cmd) {
+            log(`Enviando: ${cmd}`);
+            statusSpan.textContent = "Enviando...";
+            statusSpan.classList.add('active');
+            
+            try {
+                const r = await fetch('/api/command', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text: cmd, direct: true })
+                });
+                const j = await r.json();
+                
+                if (j.ok) {
+                    log(`✅ ${cmd}`);
+                    const parts = cmd.trim().split(/\s+/);
+                    if (parts.length >= 2) {
+                        const room = parts[0].toUpperCase();
+                        const action = parts[1].toUpperCase();
+                        if (action === 'ON' || action === 'OFF') {
+                            roomStates[room] = action;
+                            updateRoomButton(room);
+                            updateStateSummary();
+                        }
+                    }
+                } else {
+                    log(`❌ Error: ${j.error || 'Desconocido'}`);
+                }
+            } catch (e) {
+                log(`❌ Error de conexión: ${e}`);
+            } finally {
+                statusSpan.textContent = "Listo";
+                statusSpan.classList.remove('active');
+            }
+        }
+
+        async function sendCommandText(text) {
+            if (!text) return;
+            
+            transcriptBox.classList.add('show');
+            transcriptText.textContent = text;
+            responseText.textContent = 'Procesando...';
+            
+            log(`📤 Comando: "${text}"`);
+            statusSpan.textContent = "Procesando...";
+            statusSpan.classList.add('active');
+            
+            try {
+                const r = await fetch('/api/command', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text, direct: false })
+                });
+                const j = await r.json();
+                
+                if (j.ok) {
+                    const actions = j.actions_sent || [];
+                    actions.forEach(a => {
+                        log(`✅ ${a.cmd}`);
+                        const parts = (a.cmd || '').split(/\s+/);
+                        if (parts.length >= 2) {
+                            const room = parts[0].toUpperCase();
+                            const action = parts[1].toUpperCase();
+                            if (action === 'ON' || action === 'OFF') {
+                                roomStates[room] = action;
+                            }
+                        }
+                    });
+                    updateAllRoomButtons();
+                    updateStateSummary();
+                    
+                    const responseMsg = j.assistant_text || 'Comando ejecutado';
+                    responseText.textContent = responseMsg;
+                    log(`🤖 IA: ${responseMsg}`);
+                    
+                    if (j.spoken_text && speechEnabled) speak(j.spoken_text);
+                } else {
+                    const err = j.error || 'Error desconocido';
+                    log(`❌ ${err}`);
+                    responseText.textContent = err;
+                    if (j.spoken_text && speechEnabled) speak(j.spoken_text);
+                }
+            } catch (e) {
+                log(`❌ Error: ${e}`);
+                responseText.textContent = 'Error de conexión';
+            } finally {
+                statusSpan.textContent = "Listo";
+                statusSpan.classList.remove('active');
+            }
+        }
+
+        function updateRoomButton(room) {
+            const buttons = document.querySelectorAll('.room-toggle');
+            buttons.forEach(btn => {
+                if (btn.dataset.room === room) {
+                    btn.className = `room-toggle ${roomStates[room].toLowerCase()}`;
+                    btn.textContent = roomStates[room];
+                }
+            });
+        }
+
+        function updateAllRoomButtons() {
+            rooms.forEach(room => updateRoomButton(room));
+        }
+
+        function updateStateSummary() {
+            stateSummary.innerHTML = '';
+            rooms.forEach(r => {
+                const item = document.createElement('div');
+                item.className = 'state-item';
+                item.innerHTML = `
+                    <span>${r}:</span>
+                    <span class="state-${roomStates[r].toLowerCase()}">${roomStates[r]}</span>
+                `;
+                stateSummary.appendChild(item);
+            });
+        }
+
+        function speak(text) {
+            if (!speechEnabled) return;
+            try {
+                const s = new SpeechSynthesisUtterance(text);
+                s.lang = 'es-ES';
+                s.rate = 0.95;
+                s.pitch = 1.0;
+                s.volume = 1.0;
+                window.speechSynthesis.cancel();
+                window.speechSynthesis.speak(s);
+            } catch (e) {
+                console.warn("Error de síntesis:", e);
+            }
+        }
+
+        sendText.addEventListener('click', () => {
+            const t = textInput.value.trim();
+            if (!t) return;
+            sendCommandText(t);
+            textInput.value = '';
+        });
+
+        textInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                sendText.click();
+            }
+        });
+
+        speakToggle.addEventListener('click', () => {
+            speechEnabled = !speechEnabled;
+            speakToggle.textContent = speechEnabled ? '🔊' : '🔇';
+            speakToggle.title = speechEnabled ? 'Desactivar voz' : 'Activar voz';
+            log(speechEnabled ? '🔊 Voz activada' : '🔇 Voz desactivada');
+        });
+
+        // Web Speech API para reconocimiento
+        let recognition;
+        if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            recognition = new SpeechRecognition();
+            recognition.lang = 'es-ES';
+            recognition.interimResults = false;
+            recognition.maxAlternatives = 1;
+            recognition.continuous = false;
+
+            recognition.onresult = (event) => {
+                const text = event.results[0][0].transcript;
+                log(`🎤 Reconocido: "${text}"`);
+                sendCommandText(text);
+            };
+
+            recognition.onerror = (e) => {
+                log(`❌ Error de voz: ${e.error}`);
+                statusSpan.textContent = "Error de voz";
+                stopBtn.disabled = true;
+                startBtn.disabled = false;
+            };
+
+            recognition.onend = () => {
+                stopBtn.disabled = true;
+                startBtn.disabled = false;
+                statusSpan.textContent = "Listo";
+                statusSpan.classList.remove('active');
+            };
+
+            recognition.onstart = () => {
+                statusSpan.textContent = "Escuchando...";
+                statusSpan.classList.add('active');
+                startBtn.disabled = true;
+                stopBtn.disabled = false;
+            };
+
+            startBtn.addEventListener('click', () => {
+                try {
+                    recognition.start();
+                } catch (err) {
+                    log(`❌ No se pudo iniciar: ${err}`);
+                }
+            });
+
+            stopBtn.addEventListener('click', () => {
+                if (recognition) recognition.stop();
+            });
+        } else {
+            startBtn.disabled = true;
+            log("⚠️ Tu navegador no soporta reconocimiento de voz");
+        }
+
+        // Inicialización
+        loadRooms();
+    </script>
+</body>
+</html>

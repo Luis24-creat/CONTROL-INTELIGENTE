@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+# app.py - Servidor Flask mejorado para control de luces con IA más inteligente
+
+import os
+import time
+import json
+import re
+from flask import Flask, request, jsonify, send_from_directory
+
+# Intentar importar google-genai (opcional)
+try:
+    from google import genai
+    from google.genai import types
+except Exception:
+    genai = None
+    types = None
+
+# pyserial (opcional si quieres comunicar con Arduino)
+try:
+    import serial
+    from serial.tools import list_ports
+except Exception:
+    serial = None
+    list_ports = None
+
+# ----------------------- Configuración -----------------------
+APP_PORT = int(os.getenv("APP_PORT", "5000"))
+SERIAL_BAUD = int(os.getenv("SERIAL_BAUD", "115200"))
+SERIAL_PORT = os.getenv("SERIAL_PORT", "")
+IA_MODEL = os.getenv("IA_MODEL", "gemini-2.5-flash")
+GEMINI_API_KEY = "AIzaSyCKEUm02xaQMdPNa-f8lYFJwOlmuBG_08I"
+
+# Lista de habitaciones/luces soportadas
+ROOMS = {
+    "SALA": ["sala", "living", "sala de estar"],
+    "CUARTO": ["cuarto", "dormitorio", "habitación", "habitacion"],
+    "BANIO": ["baño", "banio", "bano"],
+    "COCINA": ["cocina"],
+    "PATIO": ["patio", "exterior", "terraza"]
+}
+
+# Genera un mapa inverso de sinónimos -> ROOM
+SYNONYM_TO_ROOM = {}
+for key, synonyms in ROOMS.items():
+    for s in synonyms:
+        SYNONYM_TO_ROOM[s.lower()] = key
+
+# ----------------------- Inicializar cliente IA -----------------------
+client = None
+if genai and GEMINI_API_KEY:
+    try:
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        print("[INFO] Cliente de Gemini inicializado.")
+    except Exception as e:
+        client = None
+        print("[WARN] No se pudo inicializar cliente Gemini:", e)
+else:
+    print("[WARN] google-genai no disponible o sin API key.")
+
+# ----------------------- Serial helpers -----------------------
+serial_conn = None
+
+def find_serial_port():
+    if SERIAL_PORT:
+        return SERIAL_PORT
+    if list_ports is None:
+        return None
+    candidates = [p.device for p in list_ports.comports()]
+    common_order = ["COM3","COM4","COM5","/dev/ttyACM0","/dev/ttyUSB0","/dev/ttyUSB1","/dev/ttyACM1"]
+    for c in common_order:
+        if c in candidates:
+            return c
+    return candidates[0] if candidates else None
+
+def open_serial():
+    global serial_conn
+    port = find_serial_port()
+    if port is None or serial is None:
+        print("[WARN] Serial no disponible.")
+        return False
+    try:
+        if serial_conn and getattr(serial_conn, "is_open", False):
+            return True
+        serial_conn = serial.Serial(port, SERIAL_BAUD, timeout=1)
+        time.sleep(1.2)
+        print(f"[INFO] Conectado a serial: {port} @ {SERIAL_BAUD}")
+        return True
+    except Exception as e:
+        serial_conn = None
+        print("[WARN] No se pudo abrir serial:", e)
+        return False
+
+_opened = open_serial()
+
+def send_cmd_to_arduino(cmd):
+    global serial_conn
+    if serial is None:
+        return {"ok": False, "error": "pyserial no instalado."}
+    if not (serial_conn and getattr(serial_conn, "is_open", False)):
+        if not open_serial():
+            return {"ok": False, "error": f"Sin conexión serial"}
+    try:
+        serial_conn.write((cmd.strip() + "\n").encode("utf-8"))
+        time.sleep(0.05)
+        resp = ""
+        timeout = time.time() + 0.5
+        while time.time() < timeout:
+            if serial_conn.in_waiting:
+                line = serial_conn.readline().decode('utf-8', errors='ignore').strip()
+                if line:
+                    resp += line + "\n"
+            else:
+                time.sleep(0.02)
+        return {"ok": True, "resp": resp}
+    except Exception as e:
+        try:
+            serial_conn.close()
+        except Exception:
+            pass
+        serial_conn = None
+        return {"ok": False, "error": f"Error serial: {e}"}
+
+# ----------------------- IA Gemini Mejorada -----------------------
+def ia_interpret_gemini(text):
+    """
+    Llama a Gemini con instrucciones mejoradas para interpretar mejor comandos complejos
+    y manejar correcciones/ambigüedades.
+    """
+    if client is None:
+        return None
+
+    system_instruction = (
+        "Eres un asistente inteligente para controlar luces en una casa. "
+        "Las habitaciones válidas son: SALA, CUARTO, BANIO, COCINA, PATIO.\n\n"
+        "REGLAS IMPORTANTES:\n"
+        "1. Cuando dicen 'enciende X y apaga las demás' o 'apaga las demás', significa: "
+        "enciende SOLO X y apaga todas las otras habitaciones.\n"
+        "2. Si dicen 'enciende la luz del cuarto y baño', enciende SOLO cuarto y baño.\n"
+        "3. Si hay errores de pronunciación o escritura (ej: 'banio' en vez de 'baño'), corrígelos.\n"
+        "4. Si el comando no es claro, pregunta específicamente qué habitaciones.\n"
+        "5. Acepta sinónimos: habitación=cuarto, living=sala, etc.\n\n"
+        "Responde SOLO en JSON con:\n"
+        "{'action_map': {'SALA':'ON'|'OFF', ...}, 'assistant_text':'respuesta clara', 'ask': false}\n\n"
+        "Ejemplos:\n"
+        "- 'enciende cuarto y baño y apaga las demás' -> CUARTO:ON, BANIO:ON, SALA:OFF, COCINA:OFF, PATIO:OFF\n"
+        "- 'enciende la cocina' -> COCINA:ON (solo esa)\n"
+        "- 'apaga todo' -> todas en OFF\n"
+        "- 'enciende todo' -> todas en ON"
+    )
+
+    try:
+        response = client.models.generate_content(
+            model=IA_MODEL,
+            contents=[text],
+            config=types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                response_mime_type="application/json",
+                response_schema=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "action_map": types.Schema(type=types.Type.OBJECT),
+                        "assistant_text": types.Schema(type=types.Type.STRING),
+                        "ask": types.Schema(type=types.Type.BOOLEAN)
+                    }
+                )
+            )
+        )
+        
+        txt = getattr(response, "text", None) or str(response)
+        data = json.loads(txt)
+        
+        action_map = data.get("action_map", {})
+        actions = []
+        for k, v in action_map.items():
+            kk = k.strip().upper()
+            vv = v.strip().upper()
+            if kk in ROOMS and vv in ("ON", "OFF", "TOGGLE"):
+                actions.append((kk, vv))
+        
+        return {
+            "type": "actions" if actions else ("ask" if data.get("ask") else "none"),
+            "actions": actions,
+            "assistant_text": data.get("assistant_text", "")
+        }
+    except Exception as e:
+        print("[ERROR] Gemini call failed:", e)
+        return None
+
+# ----------------------- Flask app -----------------------
+app = Flask(__name__, static_folder=".", static_url_path="")
+
+@app.route("/")
+def index():
+    return send_from_directory(app.root_path, "index.html")
+
+@app.route("/api/rooms", methods=["GET"])
+def api_rooms():
+    return jsonify({"ok": True, "rooms": list(ROOMS.keys())})
+
+@app.route("/api/command", methods=["POST"])
+def api_command():
+    data = request.json or {}
+    text = (data.get("text") or "").strip()
+    direct = bool(data.get("direct", False))
+
+    if not text:
+        return jsonify({"ok": False, "error": "No text provided"}), 400
+
+    # Comando directo
+    if direct:
+        m = re.match(r"^\s*([A-Za-z0-9_]+)\s+(ON|OFF|TOGGLE)\s*$", text.strip(), re.IGNORECASE)
+        if m:
+            room = m.group(1).upper()
+            action = m.group(2).upper()
+            if room not in ROOMS:
+                return jsonify({"ok": False, "error": f"Habitación desconocida: {room}"}), 400
+            cmd = f"{room} {action}"
+            sent = send_cmd_to_arduino(cmd)
+            spoken = f"{room} {action.lower()}"
+            return jsonify({
+                "ok": sent.get("ok", False),
+                "action": action,
+                "room": room,
+                "serial_resp": sent.get("resp"),
+                "error": sent.get("error"),
+                "spoken_text": spoken
+            })
+        else:
+            return jsonify({"ok": False, "error": "Formato inválido"}), 400
+
+    # Interpretación con IA
+    ia_result = ia_interpret_gemini(text) if client else None
+    
+    if not ia_result:
+        return jsonify({
+            "ok": False,
+            "error": "No pude interpretar el comando. Intenta ser más específico.",
+            "spoken_text": "No entendí el comando"
+        }), 200
+
+    if ia_result["type"] == "ask":
+        return jsonify({
+            "ok": False,
+            "detected": "ASK",
+            "error": ia_result.get("assistant_text", "¿Qué habitaciones?"),
+            "spoken_text": ia_result.get("assistant_text", "¿Qué habitaciones?")
+        }), 200
+
+    if ia_result["type"] == "none":
+        return jsonify({
+            "ok": False,
+            "error": "No detecté comandos válidos.",
+            "spoken_text": "No detecté comandos"
+        }), 200
+
+    # Ejecutar acciones
+    actions = ia_result.get("actions", [])
+    results = []
+    for room, action in actions:
+        cmd = f"{room} {action}"
+        res = send_cmd_to_arduino(cmd)
+        results.append({
+            "cmd": cmd,
+            "ok": res.get("ok", False),
+            "resp": res.get("resp"),
+            "error": res.get("error")
+        })
+
+    assistant_text = ia_result.get("assistant_text", "Comandos ejecutados")
+    
+    return jsonify({
+        "ok": True,
+        "actions_sent": results,
+        "assistant_text": assistant_text,
+        "spoken_text": assistant_text
+    })
+
+if __name__ == "__main__":
+    port = APP_PORT
+    serial_info = find_serial_port()
+    print(f"[INFO] Servidor en http://0.0.0.0:{port}")
+    print(f"[INFO] Puerto serial: {serial_info} ({SERIAL_BAUD} baud)")
+    app.run(host="0.0.0.0", port=port, debug=False, use_reloader=False)
